@@ -6,22 +6,34 @@
 * Converted to use jpg instead of BMP and other minor changes
 *  
 **/
+#include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include "jpegrw.h"
+
+#define MAX_THREADS 20
+
+// Each worker gets its own row range and uses the full image's coordinates.
+struct image_region {
+	imgRawImage *image;
+	double xmin, xmax, ymin, ymax;
+	int max_iterations;
+	unsigned int first_row, end_row;
+};
 
 // local routines
 static int iteration_to_color( int i, int max );
 static int iterations_at_point( double x, double y, int max );
-static void compute_image( imgRawImage *img, double xmin, double xmax,
-									double ymin, double ymax, int max );
+static int compute_image(imgRawImage *img, double xmin, double xmax,
+			 double ymin, double ymax, int max, int thread_count);
 static void show_help();
 
 
 int main( int argc, char *argv[] )
 {
-	char c;
+	int c;
 
 	// These are the default configuration values used
 	// if no command line arguments are given.
@@ -33,11 +45,12 @@ int main( int argc, char *argv[] )
 	int    image_width = 1000;
 	int    image_height = 1000;
 	int    max = 1000;
+	int    thread_count = 1;
 
 	// For each command line argument given,
 	// override the appropriate configuration value.
 
-	while((c = getopt(argc,argv,"x:y:s:W:H:m:o:h"))!=-1) {
+	while((c = getopt(argc,argv,"x:y:s:W:H:m:t:o:h"))!=-1) {
 		switch(c) 
 		{
 			case 'x':
@@ -58,6 +71,16 @@ int main( int argc, char *argv[] )
 			case 'm':
 				max = atoi(optarg);
 				break;
+			case 't': {
+				char *end;
+				long count = strtol(optarg, &end, 10);
+				if (end == optarg || *end != '\0' || count < 1 || count > MAX_THREADS) {
+					fprintf(stderr, "-t must be between 1 and %d\n", MAX_THREADS);
+					return EXIT_FAILURE;
+				}
+				thread_count = (int)count;
+				break;
+			}
 			case 'o':
 				outfile = optarg;
 				break;
@@ -65,6 +88,8 @@ int main( int argc, char *argv[] )
 				show_help();
 				exit(0);
 				break;
+			case '?':
+				return EXIT_FAILURE;
 		}
 	}
 
@@ -81,7 +106,11 @@ int main( int argc, char *argv[] )
 	setImageCOLOR(img,0);
 
 	// Compute the Mandelbrot image
-	compute_image(img,xcenter-xscale/2,xcenter+xscale/2,ycenter-yscale/2,ycenter+yscale/2,max);
+	if (compute_image(img, xcenter-xscale/2, xcenter+xscale/2,
+			  ycenter-yscale/2, ycenter+yscale/2, max, thread_count) != 0) {
+		freeRawImage(img);
+		return EXIT_FAILURE;
+	}
 
 	// Save the image in the stated file.
 	storeJpegImageFile(img,outfile);
@@ -119,25 +148,20 @@ int iterations_at_point( double x, double y, int max )
 	return iter;
 }
 
-// Compute an entire Mandelbrot image, writing each point to the given bitmap.
-// Scale the image to the range (xmin-xmax,ymin-ymax), limiting iterations to "max"
-
-void compute_image(imgRawImage* img, double xmin, double xmax, double ymin, double ymax, int max )
+// Compute the pixels in the rows assigned to this worker.
+static void *compute_region(void *arg)
 {
-	int i,j;
+	const struct image_region *region = arg;
+	imgRawImage *img = region->image;
+	unsigned int width = img->width;
+	unsigned int height = img->height;
+	int max = region->max_iterations;
 
-	int width = img->width;
-	int height = img->height;
-
-	// For every pixel in the image...
-
-	for(j=0;j<height;j++) {
-
-		for(i=0;i<width;i++) {
-
+	for (unsigned int j = region->first_row; j < region->end_row; j++) {
+		for (unsigned int i = 0; i < width; i++) {
 			// Determine the point in x,y space for that pixel.
-			double x = xmin + i*(xmax-xmin)/width;
-			double y = ymin + j*(ymax-ymin)/height;
+			double x = region->xmin + i*(region->xmax-region->xmin)/width;
+			double y = region->ymin + j*(region->ymax-region->ymin)/height;
 
 			// Compute the iterations at that point.
 			int iters = iterations_at_point(x,y,max);
@@ -146,6 +170,49 @@ void compute_image(imgRawImage* img, double xmin, double xmax, double ymin, doub
 			setPixelCOLOR(img,i,j,iteration_to_color(iters,max));
 		}
 	}
+	return NULL;
+}
+
+static int compute_image(imgRawImage *img, double xmin, double xmax,
+			 double ymin, double ymax, int max, int thread_count)
+{
+	pthread_t threads[MAX_THREADS];
+	struct image_region regions[MAX_THREADS];
+	unsigned int rows_per_thread = img->height / thread_count;
+	unsigned int extra_rows = img->height % thread_count;
+	unsigned int next_row = 0;
+	int started = 0;
+
+	// Give any remaining rows to the first workers. Each row has one writer.
+	for (; started < thread_count; started++) {
+		unsigned int end_row = next_row + rows_per_thread;
+		if ((unsigned int)started < extra_rows) {
+			end_row++;
+		}
+		regions[started] = (struct image_region){
+			.image = img,
+			.xmin = xmin, .xmax = xmax,
+			.ymin = ymin, .ymax = ymax,
+			.max_iterations = max,
+			.first_row = next_row, .end_row = end_row
+		};
+		int result = pthread_create(&threads[started], NULL, compute_region, &regions[started]);
+		if (result != 0) {
+			fprintf(stderr, "pthread_create: %s\n", strerror(result));
+			break;
+		}
+		next_row = end_row;
+	}
+
+	// Wait for every started worker, including after a partial launch failure.
+	for (int i = 0; i < started; i++) {
+		int result = pthread_join(threads[i], NULL);
+		if (result != 0) {
+			fprintf(stderr, "pthread_join: %s\n", strerror(result));
+			exit(EXIT_FAILURE);
+		}
+	}
+	return started == thread_count ? 0 : -1;
 }
 
 
@@ -165,6 +232,7 @@ void show_help()
 	printf("Use: mandel [options]\n");
 	printf("Where options are:\n");
 	printf("-m <max>    The maximum number of iterations per point. (default=1000)\n");
+	printf("-t <count>  Threads per image, 1 to %d. (default=1)\n", MAX_THREADS);
 	printf("-x <coord>  X coordinate of image center point. (default=0)\n");
 	printf("-y <coord>  Y coordinate of image center point. (default=0)\n");
 	printf("-s <scale>  Scale of the image in Mandlebrot coordinates (X-axis). (default=4)\n");

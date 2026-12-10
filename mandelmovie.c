@@ -22,6 +22,8 @@
 #define DEFAULT_MAX_ITERATIONS 1000
 #define DEFAULT_WIDTH 1000
 #define DEFAULT_HEIGHT 1000
+#define DEFAULT_THREAD_COUNT 1
+#define MAX_THREADS 20
 
 static void show_help(FILE *stream, const char *program_name)
 {
@@ -32,6 +34,7 @@ static void show_help(FILE *stream, const char *program_name)
 		"  -p <count>       Maximum number of child processes (1 to frame count)\n\n"
 		"Frame options:\n"
 		"  -n <count>       Number of frames (default: %d)\n"
+		"  -t <count>       Threads per frame (1 to %d, default: %d)\n"
 		"  -x <coordinate>  Center X coordinate (default: %.6g)\n"
 		"  -y <coordinate>  Center Y coordinate (default: %.6g)\n"
 		"  -s <scale>       Starting X scale (default: %.6g)\n"
@@ -40,7 +43,8 @@ static void show_help(FILE *stream, const char *program_name)
 		"  -W <pixels>      Image width (default: %d)\n"
 		"  -H <pixels>      Image height (default: %d)\n"
 		"  -h               Show this help\n",
-		program_name, DEFAULT_FRAME_COUNT, DEFAULT_CENTER_X, DEFAULT_CENTER_Y,
+		program_name, DEFAULT_FRAME_COUNT, MAX_THREADS, DEFAULT_THREAD_COUNT,
+		DEFAULT_CENTER_X, DEFAULT_CENTER_Y,
 		DEFAULT_INITIAL_SCALE, DEFAULT_ZOOM_FACTOR, DEFAULT_MAX_ITERATIONS,
 		DEFAULT_WIDTH, DEFAULT_HEIGHT);
 }
@@ -115,15 +119,23 @@ int main(int argc, char *argv[])
 	double center_y = DEFAULT_CENTER_Y;
 	double initial_scale = DEFAULT_INITIAL_SCALE;
 	double zoom_factor = DEFAULT_ZOOM_FACTOR;
+	int thread_count = DEFAULT_THREAD_COUNT;
 	int option;
 
-	while ((option = getopt(argc, argv, "p:n:x:y:s:z:m:W:H:h")) != -1) {
+	while ((option = getopt(argc, argv, "p:n:t:x:y:s:z:m:W:H:h")) != -1) {
 		switch (option) {
 		case 'p':
 			if (parse_integer(optarg, "p", &process_limit) != 0) return EXIT_FAILURE;
 			break;
 		case 'n':
 			if (parse_integer(optarg, "n", &frame_count) != 0) return EXIT_FAILURE;
+			break;
+		case 't':
+			if (parse_integer(optarg, "t", &thread_count) != 0) return EXIT_FAILURE;
+			if (thread_count > MAX_THREADS) {
+				fprintf(stderr, "-t must be between 1 and %d\n", MAX_THREADS);
+				return EXIT_FAILURE;
+			}
 			break;
 		case 'x':
 			if (parse_double(optarg, "x", &center_x) != 0) return EXIT_FAILURE;
@@ -183,6 +195,8 @@ int main(int argc, char *argv[])
 	int failed = 0;
 	int fork_failed = 0;
 	double scale = initial_scale;
+	char thread_count_text[32];
+	(void)snprintf(thread_count_text, sizeof(thread_count_text), "%d", thread_count);
 
 	// Fill each available process slot, then wait for a child to finish before
 	// launching more work. Each frame writes to a distinct JPEG file.
@@ -218,6 +232,7 @@ int main(int argc, char *argv[])
 					"-x", x_text, "-y", y_text, "-s", scale_text,
 					"-W", width_text, "-H", height_text,
 					"-m", iterations_text, "-o", output_file,
+					"-t", thread_count_text,
 					(char *)NULL);
 				perror("exec ./mandel");
 				_exit(127);

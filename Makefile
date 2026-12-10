@@ -13,7 +13,9 @@ DEPENDENCIES = mandel.d jpegrw.d mandelmovie.d
 all: $(PROGRAMS)
 
 mandel: $(MANDEL_OBJECTS)
-	$(CC) $(LDFLAGS) -o $@ $^ -ljpeg
+	$(CC) $(LDFLAGS) -pthread -o $@ $^ -ljpeg
+
+mandel.o: CFLAGS += -pthread
 
 mandelmovie: $(MOVIE_OBJECTS)
 	$(CC) $(LDFLAGS) -o $@ $^
