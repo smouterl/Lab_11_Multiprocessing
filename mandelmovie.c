@@ -1,9 +1,9 @@
 /*
  * Author: Logan Smouter
- * Date: 11/23/2026
- * Assignment: CPE-2600 Lab 11: Multiprocessing
+ * Date: 12/10/2026
+ * Assignment: CPE-2600 Lab 12: Multithreading
  * Section: CPE-2600 131
- * Description: Generate a Mandelbrot movie sequence using multiple child processes.
+ * Description: Generate a Mandelbrot movie sequence using multiple child processes and threads.
  * Compilation: $ make
  */
 #include <errno.h>
